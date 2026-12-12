@@ -1,0 +1,6 @@
+name = "GigaLean"
+version = "1.0.0"
+defaultTargets = ["GigaLean"]
+
+[[lean_lib]]
+name = "GigaLean"
