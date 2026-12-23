@@ -6,3 +6,20 @@ example (a b : Nat) : a + b = b + a := by
 
 #guard (GigaLean.decode .paper "{\"papers\":[]}").toOption.map Array.size == some 0
 #guard (GigaLean.decode .signature "{}").toOption.isNone
+
+def sampleHitsJson : String :=
+  "{\"hits\":[" ++
+    "{\"name\":\"Ext.foo\",\"repo\":\"community/demo\",\"type_sig\":\"True\",\"url\":\"https://example.com/1\",\"is_mathlib_core\":false,\"sorry_free\":true}," ++
+    "{\"name\":\"Nat.add_comm\",\"repo\":\"leanprover/lean4\",\"type_sig\":\"n + m = m + n\",\"url\":\"https://example.com/2\",\"is_mathlib_core\":true,\"sorry_free\":true}" ++
+  "]}"
+
+#guard (GigaLean.decode .signature sampleHitsJson).toOption.map Array.size == some 2
+#guard (GigaLean.decode .signature sampleHitsJson).toOption.map (fun arr => arr[1]!.isMathlibCore) == some true
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let hits := (GigaLean.decode .signature sampleHitsJson).toOption.getD #[]
+  let ranked := GigaLean.rankMatches env hits
+  unless ranked[0]!.name == "Nat.add_comm" do
+    throwError "Expected Nat.add_comm (in local env + Mathlib/Core) to rank first"
