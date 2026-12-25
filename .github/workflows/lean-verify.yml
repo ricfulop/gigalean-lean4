@@ -1,0 +1,49 @@
+name: Lean 4.37.1 & turbo-lean Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install bubblewrap, elan (v4.37.1), and turbo-lean
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap zstd
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.37.1
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.local/bin"
+          TMPD=$(mktemp -d)
+          curl -fsSL https://github.com/lfglabs-dev/turbo-lean/releases/download/turbo-lean-bin/turbo-lean-x86_64-linux.tar.gz -o "$TMPD/tl.tar.gz"
+          curl -fsSL https://github.com/lfglabs-dev/turbo-lean/releases/download/turbo-lean-bin/turbo-lean-x86_64-linux.tar.gz.sha256 -o "$TMPD/tl.sha256"
+          (cd "$TMPD" && awk '{print $1 "  tl.tar.gz"}' tl.sha256 | sha256sum -c -)
+          tar -xzf "$TMPD/tl.tar.gz" -C "$TMPD"
+          cp "$(find "$TMPD" -type f -name turbo-lean | head -n 1)" "$HOME/.local/bin/turbo-lean"
+          chmod +x "$HOME/.local/bin/turbo-lean"
+          rm -rf "$TMPD"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Audited turbo-lean build & offline Test.lean
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          turbo-lean --no-telemetry cache pull || true
+          turbo-lean --no-telemetry build --audit
+          lake env lean Test.lean
+
+      - name: Publish rolling CAS cache on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: turbo-lean --no-telemetry cache push || true

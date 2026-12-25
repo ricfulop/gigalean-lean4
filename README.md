@@ -1,6 +1,6 @@
 # GigaLean for Lean 4
 
-A Lake library for explicit GigaLean searches, local goal inspection, goal-driven lemma retrieval, and deterministic Lean → English translation. Lean 4.36, no external Lean dependencies. Run `lake build && lake env lean Test.lean` in this repository for offline tests. To use it in your own project, add this dependency to `lakefile.toml` and run `lake update GigaLean`.
+A Lake library for explicit GigaLean searches, local goal inspection, goal-driven lemma retrieval, and deterministic Lean → English translation. Lean 4.37.1, no external Lean dependencies. Run `lake build && lake env lean Test.lean` in this repository for offline tests. To use it in your own project, add this dependency to `lakefile.toml` and run `lake update GigaLean`.
 
 ```toml
 [[require]]

@@ -1,0 +1,15 @@
+# turbo-lean configuration for gigalean-lean4 (Lean 4.37.1)
+
+[cache]
+auto_pull = true
+repo = "ricfulop/gigalean-lean4"
+tag = "turbo-lean-cache"
+
+[verify]
+max_mechanical_net_loc = 300
+max_mechanical_files = 10
+protected_paths = [
+  "lakefile.toml",
+  "lean-toolchain",
+  "turbo-lean.toml",
+]
