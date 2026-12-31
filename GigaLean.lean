@@ -14,9 +14,24 @@ structure Match where
   url : String
   isMathlibCore : Bool := false
   sorryFree : Bool := true
+  leanToolchain : String := ""
   deriving Repr, BEq, Inhabited
 
 private def trimStr (s : String) : String := s.trimAscii.toString
+
+def extractLeanVersionTag (toolchain : String) : String :=
+  let t := trimStr toolchain
+  if t.isEmpty then ""
+  else
+    let afterColon := match t.splitOn ":" with
+      | [_, rhs] => rhs
+      | _ => t
+    if afterColon.startsWith "v" then (afterColon.drop 1).toString else afterColon
+
+def toolchainCompatible (indexToolchain localVersion : String) : Bool :=
+  let idx := extractLeanVersionTag indexToolchain
+  let loc := extractLeanVersionTag localVersion
+  idx.isEmpty || loc.isEmpty || idx == loc || idx.startsWith loc || loc.startsWith idx
 
 def isMathlibCoreRepo (repo : String) : Bool :=
   let r := (trimStr repo).toLower
@@ -50,7 +65,10 @@ def decode (index : Index) (body : String) : Except String (Array Match) := do
     let sorryFree := match row.getObjValAs? Bool "sorry_free" with
       | .ok b => b
       | .error _ => true
-    return { name, repo, detail, url, isMathlibCore, sorryFree }
+    let leanToolchain := match row.getObjValAs? String "lean_toolchain" with
+      | .ok tc => trimStr tc
+      | .error _ => ""
+    return { name, repo, detail, url, isMathlibCore, sorryFree, leanToolchain }
 
 def rankMatches (env : Environment) (rows : Array Match) : Array Match :=
   let score (m : Match) : Nat :=
@@ -124,6 +142,31 @@ def translate (source : String) (reg : String := "est") : IO String := do
     | .ok s => pure s
     | .error _ => pure response.stdout
 
+def specAudit (source : String) (informal : String := "") : IO String := do
+  let base ← validatedBase
+  let fields : List (String × Json) :=
+    [("source", Json.str source)] ++
+    (if (trimStr informal).isEmpty then [] else [("informal_statement", Json.str informal)])
+  let body := Json.compress (Json.mkObj fields)
+  let args := #[
+    "-q", "-fsS", "--globoff", "--max-time", "30", "--connect-timeout", "5",
+    "-X", "POST", "-H", "Content-Type: application/json",
+    "--data-raw", body
+  ] ++ (← authArgs) ++ #["--url", s!"{base}/api/v1/spec-audit"]
+  let response ← IO.Process.output { cmd := "curl", args }
+  unless response.exitCode == 0 do throw <| IO.userError response.stderr
+  let payload ← IO.ofExcept (Json.parse response.stdout)
+  let status := (payload.getObjValAs? String "alignment_status").toOption.getD "unknown"
+  let reading := (payload.getObjValAs? String "english_reading").toOption.getD ""
+  let findingsArr := (payload.getObjValAs? (Array Json) "findings").toOption.getD #[]
+  let findingLines := findingsArr.map fun f =>
+    let sev := (f.getObjValAs? String "severity").toOption.getD "info"
+    let code := (f.getObjValAs? String "code").toOption.getD "flag"
+    let msg := (f.getObjValAs? String "message").toOption.getD ""
+    s!"- [{sev}] {code}: {msg}"
+  let findingsText := if findingLines.isEmpty then "- (no alignment flags)" else String.intercalate "\n" findingLines.toList
+  pure s!"Alignment status: {status}\nEnglish reading: {reading}\nFindings:\n{findingsText}"
+
 private def formatMatch (env : Environment) (isDecl : Bool) (row : Match) : MessageData :=
   let found := env.contains row.name.toName
   let badge :=
@@ -131,7 +174,13 @@ private def formatMatch (env : Environment) (isDecl : Bool) (row : Match) : Mess
     else if found then " · in local env (directly callable)"
     else if row.isMathlibCore then " · Mathlib/Core"
     else " · external ref"
-  m!"{row.name}  {row.repo}{badge}\n{row.detail}\n{row.url}"
+  let tcTag :=
+    if row.leanToolchain.isEmpty then ""
+    else if toolchainCompatible row.leanToolchain Lean.versionString then
+      s!" · Lean {extractLeanVersionTag row.leanToolchain}"
+    else
+      s!" · ⚠ toolchain mismatch (index: {row.leanToolchain}, local: v{Lean.versionString})"
+  m!"{row.name}  {row.repo}{badge}{tcTag}\n{row.detail}\n{row.url}"
 
 def display (index : Index) (query : String) : CommandElabM Unit := do
   let env ← getEnv
@@ -149,6 +198,9 @@ elab "#gl_missing " q:str : command => display .missing q.getString
 elab "#gl_translate " src:str : command => do
   let out ← translate src.getString
   logInfo m!"Lean → English (EST)\n{out}"
+elab "#gl_spec_audit " src:str : command => do
+  let out ← specAudit src.getString
+  logInfo m!"GigaLean Statement Alignment Audit\n{out}"
 
 elab "gl_goal" : tactic => do
   let target ← Elab.Tactic.getMainTarget

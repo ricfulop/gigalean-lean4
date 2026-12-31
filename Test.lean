@@ -9,12 +9,16 @@ example (a b : Nat) : a + b = b + a := by
 
 def sampleHitsJson : String :=
   "{\"hits\":[" ++
-    "{\"name\":\"Ext.foo\",\"repo\":\"community/demo\",\"type_sig\":\"True\",\"url\":\"https://example.com/1\",\"is_mathlib_core\":false,\"sorry_free\":true}," ++
-    "{\"name\":\"Nat.add_comm\",\"repo\":\"leanprover/lean4\",\"type_sig\":\"n + m = m + n\",\"url\":\"https://example.com/2\",\"is_mathlib_core\":true,\"sorry_free\":true}" ++
+    "{\"name\":\"Ext.foo\",\"repo\":\"community/demo\",\"type_sig\":\"True\",\"url\":\"https://example.com/1\",\"is_mathlib_core\":false,\"sorry_free\":true,\"lean_toolchain\":\"leanprover/lean4:v4.36.0\"}," ++
+    "{\"name\":\"Nat.add_comm\",\"repo\":\"leanprover/lean4\",\"type_sig\":\"n + m = m + n\",\"url\":\"https://example.com/2\",\"is_mathlib_core\":true,\"sorry_free\":true,\"lean_toolchain\":\"leanprover/lean4:v4.37.1\"}" ++
   "]}"
 
 #guard (GigaLean.decode .signature sampleHitsJson).toOption.map Array.size == some 2
 #guard (GigaLean.decode .signature sampleHitsJson).toOption.map (fun arr => arr[1]!.isMathlibCore) == some true
+#guard (GigaLean.decode .signature sampleHitsJson).toOption.map (fun arr => arr[0]!.leanToolchain) == some "leanprover/lean4:v4.36.0"
+#guard GigaLean.extractLeanVersionTag "leanprover/lean4:v4.37.1" == "4.37.1"
+#guard GigaLean.toolchainCompatible "leanprover/lean4:v4.37.1" "4.37.1" == true
+#guard GigaLean.toolchainCompatible "leanprover/lean4:v4.36.0" "4.37.1" == false
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
