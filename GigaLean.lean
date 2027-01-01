@@ -13,7 +13,13 @@ structure Match where
   detail : String
   url : String
   isMathlibCore : Bool := false
+  isCslibCore : Bool := false
+  isFoundationCore : Bool := false
   sorryFree : Bool := true
+  t0Verified : Bool := false
+  assuranceLevel : String := ""
+  duplicateCount : Nat := 1
+  elaboratedType : String := ""
   leanToolchain : String := ""
   deriving Repr, BEq, Inhabited
 
@@ -41,6 +47,18 @@ def isMathlibCoreRepo (repo : String) : Bool :=
   r == "leanprover-community/importgraph" || r == "leanprover-community/proofwidgets4" ||
   r.endsWith "/mathlib4" || r.endsWith "/lean4" || r.endsWith "/batteries"
 
+def isCslibCoreRepo (repo : String) : Bool :=
+  let r := (trimStr repo).toLower
+  r == "leanprover/cslib" || r == "cslib" || r.endsWith "/cslib"
+
+private def detectProjectHasCslib : IO Bool := do
+  try
+    let content ← IO.FS.readFile "lake-manifest.json"
+    let lower := content.toLower
+    pure ((lower.splitOn "\"cslib\"").length > 1 || (lower.splitOn "leanprover/cslib").length > 1)
+  catch _ =>
+    pure false
+
 def decode (index : Index) (body : String) : Except String (Array Match) := do
   let payload ← Json.parse body
   let key := match index with
@@ -62,18 +80,42 @@ def decode (index : Index) (body : String) : Except String (Array Match) := do
     let isMathlibCore := match row.getObjValAs? Bool "is_mathlib_core" with
       | .ok b => b
       | .error _ => isMathlibCoreRepo repo
+    let isCslibCore := match row.getObjValAs? Bool "is_cslib_core" with
+      | .ok b => b
+      | .error _ => isCslibCoreRepo repo
+    let isFoundationCore := match row.getObjValAs? Bool "is_foundation_core" with
+      | .ok b => b
+      | .error _ => isMathlibCore || isCslibCore
     let sorryFree := match row.getObjValAs? Bool "sorry_free" with
       | .ok b => b
       | .error _ => true
+    let t0Verified := match row.getObjValAs? Bool "t0_verified" with
+      | .ok b => b
+      | .error _ => false
+    let assuranceLevel := match row.getObjValAs? String "assurance_level" with
+      | .ok s => trimStr s
+      | .error _ => ""
+    let duplicateCount := match row.getObjValAs? Nat "duplicate_count" with
+      | .ok n => if n == 0 then 1 else n
+      | .error _ => 1
+    let elaboratedType := match row.getObjValAs? String "elaborated_type" with
+      | .ok s => trimStr s
+      | .error _ => ""
     let leanToolchain := match row.getObjValAs? String "lean_toolchain" with
       | .ok tc => trimStr tc
       | .error _ => ""
-    return { name, repo, detail, url, isMathlibCore, sorryFree, leanToolchain }
+    return {
+      name, repo, detail, url,
+      isMathlibCore, isCslibCore, isFoundationCore,
+      sorryFree, t0Verified, assuranceLevel, duplicateCount,
+      elaboratedType, leanToolchain
+    }
 
 def rankMatches (env : Environment) (rows : Array Match) : Array Match :=
   let score (m : Match) : Nat :=
     (if env.contains m.name.toName then 100 else 0) +
-    (if m.isMathlibCore then 20 else 0) +
+    (if m.isFoundationCore || m.isMathlibCore then 20 else 0) +
+    (if m.t0Verified then 10 else 0) +
     (if m.sorryFree then 5 else 0)
   rows.qsort fun a b => score a > score b
 
@@ -106,12 +148,25 @@ def search (index : Index) (query : String) : IO (Array Match) := do
     "--data-urlencode", "include_upstream=false"
   ]
   if index == .theoremName || index == .signature then
+    let sorryFree := (← IO.getEnv "GIGALEAN_SORRY_FREE") != some "0"
+    let t0Only := (← IO.getEnv "GIGALEAN_T0_ONLY") == some "1"
+    let includeCompiled := (← IO.getEnv "GIGALEAN_INCLUDE_COMPILED") != some "0"
+    let deduplicate := (← IO.getEnv "GIGALEAN_DEDUPLICATE") != some "0"
+    let preferCslib ← match (← IO.getEnv "GIGALEAN_PREFER_CSLIB") with
+      | some v =>
+        let tv := (trimStr v).toLower
+        if tv.isEmpty then pure "auto" else pure tv
+      | none =>
+        if (← detectProjectHasCslib) then pure "true" else pure "auto"
     args := args ++ #[
       "--data-urlencode", "exclude_private=true",
-      "--data-urlencode", "prefer_mathlib=true"
+      "--data-urlencode", "prefer_mathlib=true",
+      "--data-urlencode", "prefer_cslib=" ++ preferCslib,
+      "--data-urlencode", "sorry_free=" ++ (if sorryFree then "true" else "false"),
+      "--data-urlencode", "t0_only=" ++ (if t0Only then "true" else "false"),
+      "--data-urlencode", "include_compiled=" ++ (if includeCompiled then "true" else "false"),
+      "--data-urlencode", "deduplicate=" ++ (if deduplicate then "true" else "false")
     ]
-    if (← IO.getEnv "GIGALEAN_SORRY_FREE") == some "1" then
-      args := args ++ #["--data-urlencode", "sorry_free=true"]
     match (← IO.getEnv "GIGALEAN_LEAN_VERSION") with
     | some v =>
       let tv := trimStr v
@@ -173,14 +228,27 @@ private def formatMatch (env : Environment) (isDecl : Bool) (row : Match) : Mess
     if !isDecl then ""
     else if found then " · in local env (directly callable)"
     else if row.isMathlibCore then " · Mathlib/Core"
+    else if row.isCslibCore then " · CSLib"
+    else if row.isFoundationCore then " · Foundation Core"
     else " · external ref"
+  let assuranceTag :=
+    if !isDecl then ""
+    else if row.t0Verified || row.assuranceLevel == "T0_kernel_verified" then " · ✓ T0"
+    else if !row.assuranceLevel.isEmpty then s!" · {row.assuranceLevel}"
+    else ""
+  let dupTag :=
+    if row.duplicateCount > 1 then s!" · also in {row.duplicateCount - 1} other repo(s)" else ""
   let tcTag :=
     if row.leanToolchain.isEmpty then ""
     else if toolchainCompatible row.leanToolchain Lean.versionString then
       s!" · Lean {extractLeanVersionTag row.leanToolchain}"
     else
       s!" · ⚠ toolchain mismatch (index: {row.leanToolchain}, local: v{Lean.versionString})"
-  m!"{row.name}  {row.repo}{badge}{tcTag}\n{row.detail}\n{row.url}"
+  let elabLine :=
+    if !row.elaboratedType.isEmpty && row.elaboratedType != trimStr row.detail then
+      s!"\n  [.olean] {row.elaboratedType}"
+    else ""
+  m!"{row.name}  {row.repo}{badge}{assuranceTag}{dupTag}{tcTag}\n{row.detail}{elabLine}\n{row.url}"
 
 def display (index : Index) (query : String) : CommandElabM Unit := do
   let env ← getEnv
@@ -198,8 +266,9 @@ elab "#gl_missing " q:str : command => display .missing q.getString
 elab "#gl_translate " src:str : command => do
   let out ← translate src.getString
   logInfo m!"Lean → English (EST)\n{out}"
-elab "#gl_spec_audit " src:str : command => do
-  let out ← specAudit src.getString
+elab "#gl_spec_audit " src:str informal:(str)? : command => do
+  let inf := match informal with | some s => s.getString | none => ""
+  let out ← specAudit src.getString inf
   logInfo m!"GigaLean Statement Alignment Audit\n{out}"
 
 elab "gl_goal" : tactic => do
